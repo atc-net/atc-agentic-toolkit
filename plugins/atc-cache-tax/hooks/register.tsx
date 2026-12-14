@@ -18,16 +18,18 @@ import {
   stopReason,
   TTL_MS,
   ttlOf,
+  writeCost,
+  writtenTtlOf,
 } from './cache'
-import type { TtlGuess, Usage } from './cache'
+import type { Ttl, TtlGuess, Usage } from './cache'
 
 const keepWarm = atom({ plugin: 'atc-cache-tax', key: 'keepWarm' } as const, null)
 const seen = atom({ plugin: 'atc-cache-tax', key: 'seen' } as const, null)
 
 /** Keeps what the mod knows of the cache in the session's state, which a reload of the mod keeps. */
 async function remember($: EngineInterface, memory: Memory): Promise<void> {
-  const { last, warmAt } = memory
-  if (last !== undefined && warmAt !== undefined) await update($, seen, () => ({ ...last, warmAt }))
+  const { last, warmAt, observedTtl: ttl } = memory
+  if (last !== undefined && warmAt !== undefined) await update($, seen, () => ({ ...last, warmAt, ...(ttl ? { ttl } : {}) }))
 }
 
 /** The guard holds a prompt only when the context is at least this big: below it a rewrite is cheap. */
@@ -53,6 +55,13 @@ type Memory = {
   /** When the cache was last read or written, by a main request or a ping. */
   warmAt?: number
   ttl: TtlGuess
+  /**
+   * The lifetime the main conversation's latest cache write was made for, as its response splits
+   * the writes. The latest wins, so a subscription that drops to five minutes over its plan's limit
+   * is seen at the next write. Pings never set it: their reply's usage carries no split, and a
+   * request seen while one is out is skipped too.
+   */
+  observedTtl?: Ttl
   isSeenOverFiveMinutes: boolean
   isCachingOff: boolean
   isWorking: boolean
@@ -97,6 +106,7 @@ async function resolveTtl($: EngineInterface, memory: Memory): Promise<void> {
   const isSubscription = memory.isSubscription ?? (memory.last ? false : undefined)
   memory.ttl = ttlOf({
     configured: memory.configuredTtl,
+    observed: memory.observedTtl,
     force5m: await $.env.get('FORCE_PROMPT_CACHING_5M'),
     envTtl: await $.env.get('CLAUDE_CODE_PROMPT_CACHE_TTL'),
     settingTtl: await $.settings.read({ key: 'promptCacheTtl' }).catch(() => undefined),
@@ -124,7 +134,7 @@ async function noteRequest($: EngineInterface, memory: Memory, model: string, us
     if (writes >= REWRITE_MIN_TOKENS && writes > reads) {
       memory.rewrites.count++
       memory.rewrites.tokens += writes
-      memory.rewrites.usd += rewriteCost(model, writes, memory.ttl.ttl)
+      memory.rewrites.usd += writeCost(model, usage, memory.ttl.ttl)
       // Without the pings the entry would have expired by now, and it did: they didn't keep it.
       const kw = await read($, keepWarm)
       if (kw !== null && kw.pings > 0 && now - memory.last.at >= TTL_MS[memory.ttl.ttl]) {
@@ -136,6 +146,12 @@ async function noteRequest($: EngineInterface, memory: Memory, model: string, us
   memory.last = { at: now, model, context: contextOf(usage) }
   memory.held = undefined
   memory.warmAt = now
+  // Learnt after the gap above was judged: that gap ran under the lifetime before this write.
+  const written = writtenTtlOf(usage)
+  if (written !== undefined && written !== memory.observedTtl && !memory.isPinging) {
+    memory.observedTtl = written
+    await resolveTtl($, memory).catch(() => undefined)
+  }
   await remember($, memory)
 }
 
@@ -390,6 +406,7 @@ export const register: Register = (on, options) => {
     if (known !== null && memory.last === undefined) {
       memory.last = { at: known.at, model: known.model, context: known.context }
       memory.warmAt = known.warmAt
+      memory.observedTtl = known.ttl
     }
     await resolveTtl($, memory).catch(() => undefined)
     // After a reload the window is still in the state: its timer starts again.

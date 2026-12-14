@@ -28,11 +28,12 @@ declare module 'claude-code' {
       /** The keep-warm window, or null when none runs. */
       keepWarm: KeepWarm | null
       /**
-       * The main conversation's last request (when, on which model, the context it sent) and when
-       * the cache was last read or written; null before the first answer. Kept here so a reload of
-       * the mod doesn't forget it.
+       * The main conversation's last request (when, on which model, the context it sent), when
+       * the cache was last read or written, and the lifetime its latest write was made for, where
+       * the response said; null before the first answer. Kept here so a reload of the mod doesn't
+       * forget it.
        */
-      seen: { at: number; model: string; context: number; warmAt: number } | null
+      seen: { at: number; model: string; context: number; warmAt: number; ttl?: '5m' | '1h' } | null
     }
   }
 }
