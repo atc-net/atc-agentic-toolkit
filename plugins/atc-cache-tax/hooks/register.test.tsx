@@ -12,10 +12,24 @@ const BAND = {
 const MINUTE = 60_000
 const MODEL = 'claude-opus-5-5'
 
-type Usage = { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }
+type Usage = {
+  input_tokens: number
+  output_tokens: number
+  cache_read_input_tokens: number
+  cache_creation_input_tokens: number
+  ephemeral_5m_input_tokens?: number
+  ephemeral_1h_input_tokens?: number
+}
 
 /** A request that read `reads` tokens from the cache and wrote `writes`. */
 const usageOf = (reads: number, writes = 500): Usage => ({ input_tokens: 10, output_tokens: 200, cache_read_input_tokens: reads, cache_creation_input_tokens: writes })
+
+/** The same, its writes split by lifetime as the response reports them: all of them for `ttl`. */
+const splitOf = (reads: number, writes: number, ttl: '5m' | '1h'): Usage => ({
+  ...usageOf(reads, writes),
+  ephemeral_5m_input_tokens: ttl === '5m' ? writes : 0,
+  ephemeral_1h_input_tokens: ttl === '1h' ? writes : 0,
+})
 
 type Setup = {
   env?: Record<string, string>
@@ -142,6 +156,47 @@ test('a cache seen holding past five minutes is taken to live an hour', async ($
   expect((await command($, 'atc-cache-tax')).text).toMatch(/lifetime 1h: seen holding for more than five minutes/)
 })
 
+test('the lifetime the cache writes were made for wins over the guess', async ($, on) => {
+  const { clock, sent, turn } = await session($, on)
+  await turn(splitOf(0, 150_000, '1h'))
+  expect((await command($, 'atc-cache-tax')).text).toMatch(/lifetime 1h: seen in the last request’s cache writes/)
+  await clock.advance(30 * MINUTE)
+  await typed($, 'after lunch')
+  expect(sent).toEqual(['after lunch'])
+})
+
+test('a subscription whose writes drop to five minutes, as over its plan limit, is taken to live five minutes', async ($, on) => {
+  const { clock, turn } = await session($, on, { isSubscription: true })
+  await turn(splitOf(0, 150_000, '1h'))
+  expect((await command($, 'atc-cache-tax')).text).toMatch(/lifetime 1h: seen in the last request’s cache writes/)
+  await turn(splitOf(150_000, 2_000, '5m'))
+  expect((await command($, 'atc-cache-tax')).text).toMatch(/lifetime 5m: seen in the last request’s cache writes/)
+  // A request that wrote nothing, or doesn't split its writes, leaves it as seen.
+  await turn({ ...usageOf(150_000, 0), ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 })
+  await turn(usageOf(150_000, 500))
+  expect((await command($, 'atc-cache-tax')).text).toMatch(/lifetime 5m: seen in the last request’s cache writes/)
+  await clock.advance(7 * MINUTE)
+  expect((await typed($, 'back')).drop).toMatch(/expired 2m ago/)
+})
+
+test('the mod’s cacheTtl setting wins over the lifetime seen', { options: { cacheTtl: '1h' } }, async ($, on) => {
+  const { turn } = await session($, on)
+  await turn(splitOf(0, 150_000, '5m'))
+  expect((await command($, 'atc-cache-tax')).text).toMatch(/lifetime 1h: set in the mod’s cacheTtl setting/)
+})
+
+test('a rewrite is priced by the lifetime its writes were made for', async ($, on) => {
+  const { clock, turn } = await session($, on)
+  // No split yet: five minutes is assumed.
+  await turn(usageOf(0, 150_000))
+  await clock.advance(2 * 60 * MINUTE)
+  await typed($, 'back')
+  await typed($, 'back')
+  await turn(splitOf(0, 200_000, '1h'))
+  // 200k at 2x of $4, not at the 1.25x of the five minutes assumed.
+  expect((await command($, 'atc-cache-tax')).text).toMatch(/Cache rewrites this session: 1, 200k tokens, about \$1\.60/)
+})
+
 test('notice mode sends the prompt and says what it cost', { options: { guard: 'notice' } }, async ($, on) => {
   const { clock, sent, toasts, turn } = await session($, on)
   await turn(usageOf(0, 150_000))
@@ -236,6 +291,8 @@ test("what the mod knows of the cache is kept in the session's state, which a re
   await turn(usageOf(0, 120_000))
   const at = clock.now()
   expect(written.at(-1)).toEqual({ at, model: MODEL, context: 120_210, warmAt: at })
+  await turn(splitOf(120_000, 500, '5m'))
+  expect(written.at(-1)).toEqual({ at: clock.now(), model: MODEL, context: 120_710, warmAt: clock.now(), ttl: '5m' })
 })
 
 test('/atc-keepwarm off and bad times', async ($, on) => {

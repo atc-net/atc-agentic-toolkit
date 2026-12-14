@@ -136,14 +136,14 @@ Set in `/config`, or under `pluginConfigs` in your settings:
 |---------|--------|---------|
 | `guard` | `ask`: hold the prompt once and show the cost, so you choose. `notice`: send it and show the cost. `off`: nothing. | `ask` |
 | `autoKeepWarm` | `off`: keep-warm runs only when you start it. `1h`, `2h`, `3h` or `4h`: after every answer, keep the cache warm by itself for up to this long. See [Auto keep-warm](#auto-keep-warm). | `off` |
-| `cacheTtl` | `auto`: worked out the way Claude Code does it. `5m` or `1h`: the lifetime you know you have. | `auto` |
+| `cacheTtl` | `auto`: the lifetime Claude's last answer wrote to the cache for, and before that, worked out the way Claude Code does it. `5m` or `1h`: the lifetime you know you have. | `auto` |
 
-With `auto`, the lifetime comes from, in order: `FORCE_PROMPT_CACHING_5M`, `CLAUDE_CODE_PROMPT_CACHE_TTL`, the `promptCacheTtl` setting, `ENABLE_PROMPT_CACHING_1H`, and finally one hour on a Claude subscription and five minutes otherwise. When the mod sees the cache still warm more than five minutes after a request, it takes the lifetime to be one hour. `/atc-cache-tax` says which one it uses and why.
+With `auto`, the mod uses the lifetime Claude's last request wrote to the cache for. Each response says how much of what it wrote is kept for five minutes and how much for an hour, and the latest one wins, so a change of lifetime is picked up at the next answer. Before the first answer, or where the response doesn't say, the lifetime comes from, in order: `FORCE_PROMPT_CACHING_5M`, `CLAUDE_CODE_PROMPT_CACHE_TTL`, the `promptCacheTtl` setting, `ENABLE_PROMPT_CACHING_1H`, and finally one hour on a Claude subscription and five minutes otherwise. When the mod sees the cache still warm more than five minutes after a request, it takes the lifetime to be one hour. `/atc-cache-tax` says which one it uses and why.
 
 ## Limits
 
-- **Estimates.** Prices are list prices per model. On a subscription the cost is plan usage, not money.
-- **Over your plan's limit.** When a subscription draws on usage credits, Claude Code drops to the five-minute lifetime. The mod can't see that; set `cacheTtl` to `5m` while it lasts. Without it, the first auto keep-warm ping finds the cache expired, pays to write the conversation to it once, and turns auto keep-warm off for the session.
+- **Estimates.** Prices are list prices per model, and a cache write is priced by the lifetime the response says it was made for. A Claude model the mod doesn't know yet is priced as the current Sonnet. On a subscription the cost is plan usage, not money.
+- **Over your plan's limit.** When a subscription draws on usage credits, Claude Code drops to the five-minute lifetime. The mod sees that at the next answer, whose cache writes are for five minutes, and uses five minutes from then on. Where the response doesn't say which lifetime it wrote for, the mod can't see it; set `cacheTtl` to `5m` while it lasts. Without it, the first auto keep-warm ping finds the cache expired, pays to write the conversation to it once, and turns auto keep-warm off for the session.
 - **It knows the conversation once Claude has answered.** After a restart, `--resume`, `--continue`, or moving the conversation to the background and back, the guard waits for the next answer before it can judge, and keep-warm waits for it before it pings. A reload of the mod, after an update for example, keeps what it knew.
 - **Model and effort switches.** Switching model or effort usually starts a new cache. The guard doesn't know about that switch; keep-warm notices it at its next ping and stops.
 - **Keep-warm runs only while the session is open.** Closing Claude Code ends it. `always` runs until `/atc-keepwarm off`.
@@ -168,7 +168,7 @@ FORCE_PROMPT_CACHING_5M=1 claude
 **The guard**
 
 1. `Read every file under docs/ and give me a one-paragraph summary of each`. That builds a conversation of 50k tokens or more.
-2. `/atc-cache-tax`. It shows `Cache: warm, about 5m left (lifetime 5m: FORCE_PROMPT_CACHING_5M is set)`, the context size and the rewrite cost. If the context is under 50k, ask Claude to read more files.
+2. `/atc-cache-tax`. It shows `Cache: warm, about 5m left (lifetime 5m: seen in the last request’s cache writes)`, the context size and the rewrite cost. If the context is under 50k, ask Claude to read more files.
 3. Wait 6 minutes, then type `what was the longest file?`. The prompt is held with the cost, and stays in the prompt box.
 4. Press Enter. It's sent.
 
